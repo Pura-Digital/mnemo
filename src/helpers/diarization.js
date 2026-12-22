@@ -487,7 +487,10 @@ class DiarizationManager {
 
       if (seg.source === diarizedSource && seg.timestamp != null) {
         const segStart = seg.timestamp;
-        const segEnd = nextTimestampAt(index, diarizedSource) ?? segStart + 2.5;
+        const segEnd =
+          Number.isFinite(seg.endTimestamp) && seg.endTimestamp > segStart
+            ? seg.endTimestamp
+            : (nextTimestampAt(index, diarizedSource) ?? segStart + 2.5);
         const midpoint = segStart + (segEnd - segStart) / 2;
         let overlapSpeaker = null;
         let nearestSpeaker = null;

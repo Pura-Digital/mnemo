@@ -207,3 +207,9 @@ test("exports the exact production thresholds", () => {
   assert.equal(gate.MEETING_MIC_BLEED_RMS_CEILING, 0.018);
   assert.equal(gate.MEETING_MIC_BLEED_PEAK_CEILING, 0.07);
 });
+
+test("stats accept an unaligned native pipe view and ignore an incomplete final sample", () => {
+  const aligned = Buffer.from([0, 16, 0, 224]);
+  const unaligned = Buffer.concat([Buffer.from([99]), aligned, Buffer.from([99])]).subarray(1);
+  assert.deepEqual(gate.computeChunkStats(unaligned), gate.computeChunkStats(aligned));
+});

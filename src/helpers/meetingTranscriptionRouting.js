@@ -57,11 +57,10 @@ export function resolveMeetingTranscriptionOptions({
   }
 
   if (transcriptionMode === "pura") {
-    const provider = managedProviders?.[0] ?? DEFAULT_MANAGED_PROVIDER;
+    // Pura LLM Connect serves batch STT only — not OpenAI-style realtime sockets.
     return {
-      provider: `${provider.id}-realtime`,
-      model: resolveModel(provider, selectedModel),
-      mode: "mnemo",
+      provider: "pura",
+      mode: "pura",
       language,
     };
   }

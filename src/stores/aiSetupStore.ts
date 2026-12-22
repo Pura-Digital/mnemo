@@ -3,6 +3,7 @@ import {
   applyAiSetupLocalStorage,
   applySetupLaneToInferenceModes,
   captureAiSetupLocalStorage,
+  isAiSetupStorageDirty,
   type AiSetupLane,
 } from "../helpers/aiSetupStorage";
 import { isPuraLlmOfferedOnStandalone } from "../config/mnemoProduct";
@@ -13,6 +14,8 @@ export interface AiSetup {
   id: string;
   name: string;
   lane: AiSetupLane;
+  /** Lane last committed with Save (defaults to `lane` for legacy persisted data). */
+  savedLane: AiSetupLane;
   storage: Record<string, string>;
 }
 
@@ -24,12 +27,19 @@ interface AiSetupState {
   renameSetup: (id: string, name: string) => void;
   setActiveSetup: (id: string) => void;
   setSetupLane: (id: string, lane: AiSetupLane) => void;
-  persistActiveSetup: () => void;
+  saveActiveSetup: () => void;
+  revertActiveSetupDraft: () => void;
+  isActiveSetupDirty: () => boolean;
   hydrate: () => void;
 }
 
 function newId(): string {
   return `setup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizeSetup(setup: AiSetup): AiSetup {
+  const savedLane = setup.savedLane ?? setup.lane;
+  return { ...setup, savedLane };
 }
 
 function defaultSetup(
@@ -40,8 +50,13 @@ function defaultSetup(
     id: newId(),
     name,
     lane,
+    savedLane: lane,
     storage: captureAiSetupLocalStorage(),
   };
+}
+
+function activeSetup(state: Pick<AiSetupState, "setups" | "activeId">): AiSetup | undefined {
+  return state.setups.find((s) => s.id === state.activeId);
 }
 
 function readPersisted(): Pick<AiSetupState, "setups" | "activeId"> | null {
@@ -51,7 +66,10 @@ function readPersisted(): Pick<AiSetupState, "setups" | "activeId"> | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { setups: AiSetup[]; activeId: string };
     if (!Array.isArray(parsed.setups) || !parsed.activeId) return null;
-    return parsed;
+    return {
+      setups: parsed.setups.map(normalizeSetup),
+      activeId: parsed.activeId,
+    };
   } catch {
     return null;
   }
@@ -79,16 +97,40 @@ export const useAiSetupStore = create<AiSetupState>()((set, get) => ({
     set({ setups: [initial], activeId: initial.id });
   },
 
-  persistActiveSetup: () => {
+  revertActiveSetupDraft: () => {
+    const active = activeSetup(get());
+    if (!active) return;
+    applyAiSetupLocalStorage(active.storage);
+    const savedLane = active.savedLane;
+    if (active.lane !== savedLane) {
+      set({
+        setups: get().setups.map((s) => (s.id === active.id ? { ...s, lane: savedLane } : s)),
+      });
+    }
+    applySetupLaneToInferenceModes(savedLane);
+  },
+
+  isActiveSetupDirty: () => {
+    const active = activeSetup(get());
+    if (!active) return false;
+    if (active.lane !== active.savedLane) return true;
+    return isAiSetupStorageDirty(active.storage);
+  },
+
+  saveActiveSetup: () => {
     const { setups, activeId } = get();
+    const active = setups.find((s) => s.id === activeId);
+    if (!active) return;
     const snapshot = captureAiSetupLocalStorage();
-    const next = setups.map((s) => (s.id === activeId ? { ...s, storage: snapshot } : s));
+    const next = setups.map((s) =>
+      s.id === activeId ? { ...s, storage: snapshot, savedLane: s.lane } : s
+    );
     set({ setups: next });
     writePersisted(next, activeId);
   },
 
   addSetup: (name) => {
-    get().persistActiveSetup();
+    get().revertActiveSetupDraft();
     const setup = defaultSetup(
       name?.trim() || `Setup ${get().setups.length + 1}`,
       get().setups.find((s) => s.id === get().activeId)?.lane ?? "providers"
@@ -103,7 +145,9 @@ export const useAiSetupStore = create<AiSetupState>()((set, get) => ({
   removeSetup: (id) => {
     const { setups, activeId } = get();
     if (setups.length <= 1) return;
-    get().persistActiveSetup();
+    if (id === activeId) {
+      get().revertActiveSetupDraft();
+    }
     const next = setups.filter((s) => s.id !== id);
     const nextActive = id === activeId ? next[0]!.id : activeId;
     set({ setups: next, activeId: nextActive });
@@ -123,7 +167,7 @@ export const useAiSetupStore = create<AiSetupState>()((set, get) => ({
 
   setActiveSetup: (id) => {
     if (id === get().activeId) return;
-    get().persistActiveSetup();
+    get().revertActiveSetupDraft();
     const target = get().setups.find((s) => s.id === id);
     if (!target) return;
     set({ activeId: id });
@@ -133,10 +177,8 @@ export const useAiSetupStore = create<AiSetupState>()((set, get) => ({
   },
 
   setSetupLane: (id, lane) => {
-    get().persistActiveSetup();
     const setups = get().setups.map((s) => (s.id === id ? { ...s, lane } : s));
     set({ setups });
-    writePersisted(setups, get().activeId);
     if (id === get().activeId) {
       applySetupLaneToInferenceModes(lane);
     }

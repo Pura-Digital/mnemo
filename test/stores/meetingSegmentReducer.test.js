@@ -1,7 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const load = () => import("../../src/stores/meetingSegmentReducer.ts");
+const load = async () =>
+  require("tsx/cjs/api").require("../../src/stores/meetingSegmentReducer.ts", __filename);
 
 const seg = (overrides) => ({ id: "x", text: "t", source: "mic", ...overrides });
 const state = (overrides) => ({ segments: [], micPartial: "", systemPartial: "", ...overrides });

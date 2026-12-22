@@ -16,16 +16,20 @@ function computeChunkStats(buffer) {
   if (!buffer || buffer.length < 2) {
     return { rms: 0, peak: 0, sampleCount: 0 };
   }
-  const samples = new Int16Array(buffer.buffer, buffer.byteOffset, buffer.length >> 1);
+  const sampleCount = buffer.length >> 1;
+  const samples =
+    buffer.byteOffset % 2 === 0
+      ? new Int16Array(buffer.buffer, buffer.byteOffset, sampleCount)
+      : null;
   let sumSq = 0;
   let peak = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    const n = samples[i] / 0x7fff;
+  for (let i = 0; i < sampleCount; i += 1) {
+    const n = (samples ? samples[i] : buffer.readInt16LE(i * 2)) / 0x7fff;
     sumSq += n * n;
     const abs = n < 0 ? -n : n;
     if (abs > peak) peak = abs;
   }
-  return { rms: Math.sqrt(sumSq / samples.length), peak, sampleCount: samples.length };
+  return { rms: Math.sqrt(sumSq / sampleCount), peak, sampleCount };
 }
 
 function resolveMicChunkAction({ mode, source, rms, peak, sampleCount, isSystemSpeaking }) {

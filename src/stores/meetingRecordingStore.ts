@@ -1,3 +1,4 @@
+import { createMeetingPcmWorkletCode } from "../utils/meetingPcmWorklet";
 import { create } from "zustand";
 import { getSettings, selectResolvedMeetingTranscription } from "./settingsStore";
 import { useStreamingProvidersStore } from "./streamingProvidersStore";
@@ -57,6 +58,7 @@ export interface TranscriptSegment {
   text: string;
   source: "mic" | "system";
   timestamp?: number;
+  endTimestamp?: number;
   speaker?: string;
   speakerName?: string;
   speakerIsPlaceholder?: boolean;
@@ -121,7 +123,7 @@ interface MeetingRecordingState {
 }
 
 const MEETING_AUDIO_BUFFER_SIZE = 800;
-const MEETING_STOP_FLUSH_TIMEOUT_MS = 50;
+const MEETING_STOP_FLUSH_TIMEOUT_MS = 250;
 const MEETING_MIC_PRIMARY_AUDIO_CONSTRAINTS = {
   echoCancellation: false,
   noiseSuppression: false,
@@ -261,44 +263,7 @@ const getMeetingWorkletBlobUrl = (() => {
   return () => {
     if (blobUrl) return blobUrl;
 
-    const code = `
-const BUFFER_SIZE = ${MEETING_AUDIO_BUFFER_SIZE};
-class MeetingPCMProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this._buffer = new Int16Array(BUFFER_SIZE);
-    this._offset = 0;
-    this._stopped = false;
-    this.port.onmessage = (event) => {
-      if (event.data === "stop") {
-        if (this._offset > 0) {
-          const partial = this._buffer.slice(0, this._offset);
-          this.port.postMessage(partial.buffer, [partial.buffer]);
-          this._buffer = new Int16Array(BUFFER_SIZE);
-          this._offset = 0;
-        }
-        this._stopped = true;
-      }
-    };
-  }
-  process(inputs) {
-    if (this._stopped) return false;
-    const input = inputs[0]?.[0];
-    if (!input) return true;
-    for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]));
-      this._buffer[this._offset++] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      if (this._offset >= BUFFER_SIZE) {
-        this.port.postMessage(this._buffer.buffer, [this._buffer.buffer]);
-        this._buffer = new Int16Array(BUFFER_SIZE);
-        this._offset = 0;
-      }
-    }
-    return true;
-  }
-}
-registerProcessor("meeting-pcm-processor", MeetingPCMProcessor);
-`;
+    const code = createMeetingPcmWorkletCode(MEETING_AUDIO_BUFFER_SIZE);
 
     blobUrl = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
     return blobUrl;
@@ -390,9 +355,21 @@ const flushAndDisconnectProcessor = async (processor: AudioWorkletNode | null) =
   if (!processor) return;
 
   try {
-    processor.port.postMessage("stop");
-    await new Promise((resolve) => {
-      window.setTimeout(resolve, MEETING_STOP_FLUSH_TIMEOUT_MS);
+    const onChunk = processor.port.onmessage;
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(() => {
+        logger.warn("Meeting audio processor flush timed out", {}, "meeting");
+        resolve();
+      }, MEETING_STOP_FLUSH_TIMEOUT_MS);
+      processor.port.onmessage = (event) => {
+        if (event.data?.type === "stopped") {
+          clearTimeout(timeout);
+          resolve();
+          return;
+        }
+        onChunk?.call(processor.port, event);
+      };
+      processor.port.postMessage("stop");
     });
   } catch {}
 
@@ -415,6 +392,7 @@ let systemSource: MediaStreamAudioSourceNode | null = null;
 let systemProcessor: AudioWorkletNode | null = null;
 let systemStream: MediaStream | null = null;
 let isRecordingFlag = false;
+let isDrainingAudio = false;
 let isStartingFlag = false;
 let activeRecordingSessionId: string | null = null;
 const meetingRecordingStartCoordinator = createMeetingRecordingStartCoordinator();
@@ -667,7 +645,7 @@ function assignProvisionalSpeaker(segment: TranscriptSegment): TranscriptSegment
   });
 }
 
-async function cleanup(): Promise<void> {
+async function cleanup({ keepListeners = false } = {}): Promise<void> {
   micRecovery?.stop();
   micRecovery = null;
   await flushAndDisconnectProcessor(micProcessor);
@@ -703,8 +681,10 @@ async function cleanup(): Promise<void> {
   } catch {}
   systemContext = null;
 
-  ipcCleanups.forEach((fn) => fn());
-  ipcCleanups = [];
+  if (!keepListeners) {
+    ipcCleanups.forEach((fn) => fn());
+    ipcCleanups = [];
+  }
   // A debounced config push firing after stop would repopulate the session
   // config main just cleared, leaking this session's count into the next one.
   if (pushConfigTimeout) {
@@ -1289,7 +1269,8 @@ export async function startRecording(args: StartRecordingArgs): Promise<boolean>
           stream: micResult,
           context: ctx,
           onChunk: (chunk) => {
-            if (!isRecordingFlag || activeRecordingSessionId !== sessionId) return;
+            if ((!isRecordingFlag && !isDrainingAudio) || activeRecordingSessionId !== sessionId)
+              return;
             if (socketReady) {
               window.electronAPI?.meetingTranscriptionSend?.(chunk, "mic");
               return;
@@ -1396,7 +1377,8 @@ export async function startRecording(args: StartRecordingArgs): Promise<boolean>
           stream,
           context: ctx,
           onChunk: (chunk) => {
-            if (!isRecordingFlag || activeRecordingSessionId !== sessionId) return;
+            if ((!isRecordingFlag && !isDrainingAudio) || activeRecordingSessionId !== sessionId)
+              return;
             if (socketReady) {
               window.electronAPI?.meetingTranscriptionSend?.(chunk, "system");
               return;
@@ -1617,7 +1599,9 @@ export async function stopRecording(expectedSessionId?: string): Promise<StopRec
     }
 
     const sessionId = activeRecordingSessionId;
-    activeRecordingSessionId = null;
+    // Keep this session's PCM and transcript listeners alive until the worklet
+    // tails and main's in-flight inference have drained. Start waits on stop.
+    isDrainingAudio = true;
     isRecordingFlag = false;
     isStartingFlag = false;
     useMeetingRecordingStore.setState({ isRecording: false, isTranscribing: false });
@@ -1639,41 +1623,50 @@ export async function stopRecording(expectedSessionId?: string): Promise<StopRec
       }
     };
 
-    const diarizationSessionId = await persistFinalTranscriptAroundStop({
-      segments: finalSegments,
-      serializeSegments: serializeTranscriptSegments,
-      persist: persistTranscript,
-      fallbackTranscript: () => useMeetingRecordingStore.getState().transcript,
-      stop: async () => {
-        await cleanup();
+    let diarizationSessionId: string | null = null;
+    try {
+      diarizationSessionId = await persistFinalTranscriptAroundStop({
+        segments: finalSegments,
+        getFinalSegments: () => useMeetingRecordingStore.getState().segments,
+        serializeSegments: serializeTranscriptSegments,
+        persist: persistTranscript,
+        fallbackTranscript: () => useMeetingRecordingStore.getState().transcript,
+        stop: async () => {
+          await cleanup({ keepListeners: true });
 
-        let stoppedDiarizationSessionId: string | null = null;
-        try {
-          const result = await window.electronAPI?.meetingTranscriptionStop?.(
-            sessionId ?? undefined
-          );
-          if (result?.diarizationSessionId) {
-            stoppedDiarizationSessionId = result.diarizationSessionId;
-            useMeetingRecordingStore.setState({
-              diarizationSessionId: stoppedDiarizationSessionId,
-            });
+          let stoppedDiarizationSessionId: string | null = null;
+          try {
+            const result = await window.electronAPI?.meetingTranscriptionStop?.(
+              sessionId ?? undefined
+            );
+            if (result?.diarizationSessionId) {
+              stoppedDiarizationSessionId = result.diarizationSessionId;
+              useMeetingRecordingStore.setState({
+                diarizationSessionId: stoppedDiarizationSessionId,
+              });
+            }
+            if (result?.success && result.transcript) {
+              useMeetingRecordingStore.setState({ transcript: result.transcript });
+            } else if (result?.error) {
+              reportMeetingError(result.error);
+            }
+          } catch (err) {
+            reportMeetingError((err as Error).message);
+            logger.error(
+              "Meeting transcription stop failed",
+              { error: (err as Error).message },
+              "meeting"
+            );
           }
-          if (result?.success && result.transcript) {
-            useMeetingRecordingStore.setState({ transcript: result.transcript });
-          } else if (result?.error) {
-            reportMeetingError(result.error);
-          }
-        } catch (err) {
-          reportMeetingError((err as Error).message);
-          logger.error(
-            "Meeting transcription stop failed",
-            { error: (err as Error).message },
-            "meeting"
-          );
-        }
-        return stoppedDiarizationSessionId;
-      },
-    });
+          return stoppedDiarizationSessionId;
+        },
+      });
+    } finally {
+      isDrainingAudio = false;
+      activeRecordingSessionId = null;
+      ipcCleanups.forEach((fn) => fn());
+      ipcCleanups = [];
+    }
 
     useMeetingRecordingStore.setState({
       micPartial: "",

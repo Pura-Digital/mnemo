@@ -188,3 +188,19 @@ test("a device warning beside the replacement start acknowledgement triggers ano
     interruptions.every((entry) => entry.reason === "device_invalidated" && entry.recovering)
   );
 });
+
+test("pipe chunks split inside a PCM16 sample are reassembled without loss", async () => {
+  const manager = createManager();
+  const chunks = [];
+  const started = manager.start({ onChunk: (chunk) => chunks.push(chunk) });
+  const child = lastChild;
+  emitLine(child, { type: "start" });
+  await started;
+  const pcm = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  child.stdout.emit("data", pcm.subarray(0, 1));
+  child.stdout.emit("data", pcm.subarray(1, 5));
+  child.stdout.emit("data", pcm.subarray(5));
+  assert.ok(chunks.every((chunk) => chunk.length % 2 === 0 && chunk.byteOffset % 2 === 0));
+  assert.deepEqual(Buffer.concat(chunks), pcm);
+  await manager.stop();
+});

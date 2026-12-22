@@ -136,6 +136,9 @@ class AudioTapManager {
       { stdio: ["ignore", "pipe", "pipe"] }
     );
     this.process = child;
+    // Pipe reads may split a PCM16 sample at any byte. Reassemble it before
+    // consumers compute statistics, resample, or advance their sample clocks.
+    let trailingByte = null;
 
     await new Promise((resolve, reject) => {
       let settled = false;
@@ -163,7 +166,10 @@ class AudioTapManager {
         if (this.process !== child) {
           return;
         }
-        this.onChunk?.(chunk);
+        const pcm = trailingByte ? Buffer.concat([trailingByte, chunk]) : chunk;
+        const length = pcm.length - (pcm.length % 2);
+        trailingByte = length < pcm.length ? Buffer.from(pcm.subarray(length)) : null;
+        if (length) this.onChunk?.(Buffer.from(pcm.subarray(0, length)));
       });
 
       child.stderr.on("data", (chunk) => {

@@ -82,11 +82,15 @@ Response `200`:
 
 Personal **Connect Pura LLM** uses the Pura integration OAuth client (`VITE_PURA_CONNECT_CLIENT_ID`), not Keycloak or `archiveye-mnemo`. Tokens stay on the device (Electron secure storage or browser `sessionStorage`).
 
-Default desktop redirect URI: **`mnemo://pura-oauth`** (dev: **`mnemo-dev://pura-oauth`**). Register that exact URI on the Pura integration app. Pura LLM also accepts `http://127.0.0.1` / `http://localhost` callbacks for local web dev. Legacy **`mnemo://`** deep links remain handled for upgrades.
+Default desktop redirect URI: **`mnemo://pura-oauth`**. Register that exact URI on the Pura integration app. Pura LLM also accepts `http://127.0.0.1` / `http://localhost` callbacks for local web dev. Legacy **`mnemo://`** deep links remain handled for upgrades.
+
+## Keycloak client on shared auth
+
+If login shows **Client not found** on `auth.archiveye.ai`, the realm exists but `archiveye-mnemo` was never created (realm import does not merge new clients into an existing volume). On the ArchivEye server, run the auth-init step that executes `infra/keycloak/sync-mnemo-public-client.sh`, or create the client manually in the Admin Console with the same settings as `realm-archiveye-dev.json`.
 
 ## Manual test checklist (mnemo)
 
-1. Set `ARCHIVEYE_CLIENT_ID=archiveye-mnemo` and `ARCHIVEYE_OIDC_ISSUER` for local or staging Keycloak.
+1. Set `ARCHIVEYE_CLIENT_ID=archiveye-mnemo` and `ARCHIVEYE_OIDC_ISSUER` (e.g. `https://auth.archiveye.ai/realms/archiveye-dev` or local Keycloak).
 2. Set `ARCHIVEYE_API_BASE_URL=http://localhost:3000/api` when using local BFF.
 3. Desktop: Integrations → Connect ArchivEye → complete browser login.
 4. Desktop: open a note → Share/export menu → **Send to ArchivEye** → success toast; row gets `archiveye_document_id`.

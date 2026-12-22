@@ -2646,6 +2646,23 @@
       "connectButton": "Connect Pura LLM",
       "disconnect": "Disconnect",
       "usageTitle": "Usage",
+      "usage": {
+        "cardTitle": "Pura LLM subscription usage",
+        "cardSubtitle": "Monthly and weekly consumption for your linked Pura plan.",
+        "cardSubtitleWithUser": "Pura user #{{id}} · monthly and weekly consumption for your linked plan.",
+        "loading": "Loading usage…",
+        "unavailable": "Usage unavailable: {{error}}",
+        "monthly": "Monthly usage",
+        "weekly": "Weekly usage",
+        "remaining": "{{percent}}% still available",
+        "weeklyReset": "Weekly reset",
+        "periodEnd": "Billing period end",
+        "blocks": {
+          "subscription_inactive": "Subscription is inactive.",
+          "monthly_cap_reached": "Monthly budget exhausted.",
+          "weekly_cap_reached": "Weekly session budget exhausted."
+        }
+      },
       "notConfiguredTitle": "Client not configured",
       "notConfiguredDescription": "Add your Pura application client ID to enable connection.",
       "notConfiguredHint": "Set VITE_PURA_CLIENT_ID in your .env file (public OAuth client from the Pura developer console).",
@@ -2661,6 +2678,9 @@
       "setups": {
         "add": "Add setup",
         "remove": "Remove",
+        "save": "Save setup",
+        "discard": "Discard",
+        "unsaved": "Unsaved changes",
         "laneTitle": "Processing backend",
         "laneDescription": "Each setup can use your API keys, local models, or Pura LLM.",
         "lanes": {

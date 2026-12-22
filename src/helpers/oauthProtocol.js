@@ -1,5 +1,9 @@
 const VALID_CHANNELS = new Set(["development", "staging", "production"]);
 
+/** Pura Connect redirect is always registered on the production app scheme. */
+const PURA_OAUTH_SCHEME = "mnemo";
+const PURA_OAUTH_REDIRECT_URI = `${PURA_OAUTH_SCHEME}://pura-oauth`;
+
 const DEFAULT_OAUTH_PROTOCOL_BY_CHANNEL = {
   development: "mnemo-dev",
   staging: "mnemo-staging",
@@ -63,7 +67,7 @@ function getLegacyOAuthProtocol() {
 }
 
 function getAcceptedOAuthProtocols() {
-  const protocols = [getOAuthProtocol(), getLegacyOAuthProtocol()];
+  const protocols = [getOAuthProtocol(), getLegacyOAuthProtocol(), PURA_OAUTH_SCHEME];
   return [...new Set(protocols.filter(Boolean))];
 }
 
@@ -82,7 +86,7 @@ function stripOAuthProtocolPrefix(url) {
 }
 
 function getDefaultPuraOAuthRedirectUri() {
-  return `${getOAuthProtocol()}://pura-oauth`;
+  return PURA_OAUTH_REDIRECT_URI;
 }
 
 function findOAuthProtocolUrl(args) {
@@ -91,6 +95,8 @@ function findOAuthProtocolUrl(args) {
 }
 
 module.exports = {
+  PURA_OAUTH_SCHEME,
+  PURA_OAUTH_REDIRECT_URI,
   DEFAULT_OAUTH_PROTOCOL_BY_CHANNEL,
   LEGACY_OAUTH_PROTOCOL_BY_CHANNEL,
   inferDefaultChannel,

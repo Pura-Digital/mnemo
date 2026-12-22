@@ -12,9 +12,16 @@ const STREAMING_CLIENT_BY_PROVIDER = {
   "tinfoil-realtime": TinfoilRealtimeStreaming,
 };
 
-// Derived from the registry so an allowed provider can never lack a client
-// class and silently fall through to the OpenAI default.
-const ALLOWED_MEETING_PROVIDERS = new Set(["local", ...Object.keys(STREAMING_CLIENT_BY_PROVIDER)]);
+// Batch-only meeting paths (chunked STT, no websocket client class).
+const BATCH_MEETING_PROVIDERS = new Set(["pura"]);
+
+// Derived from the registry so an allowed realtime provider can never lack a
+// client class and silently fall through to the OpenAI default.
+const ALLOWED_MEETING_PROVIDERS = new Set([
+  "local",
+  ...Object.keys(STREAMING_CLIENT_BY_PROVIDER),
+  ...BATCH_MEETING_PROVIDERS,
+]);
 
 const getMeetingStreamingClient = (provider) => {
   const StreamingClient = STREAMING_CLIENT_BY_PROVIDER[provider];

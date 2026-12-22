@@ -45,6 +45,7 @@ import {
 } from "../../helpers/aiSetupLanePolicy";
 import { requestSignIn } from "../../utils/requestSignIn";
 import { ensurePuraLlmAccess } from "../../utils/puraLlmAccess";
+import PuraLlmSettings from "./PuraLlmSettings";
 import TestConnectionButton from "../TestConnectionButton";
 import { getEnterpriseCallSettings } from "../../services/ai/enterpriseSettings";
 import { Button } from "../ui/button";
@@ -328,6 +329,10 @@ export default function InferenceConfigEditor({
 
       {showModelPickers && uiEffectiveMode === "providers" && renderModelSelector("cloud")}
       {showModelPickers && uiEffectiveMode === "local" && renderModelSelector("local")}
+
+      {uiEffectiveMode === "pura" && isMnemoStandaloneProduct() && !setupLane && (
+        <PuraLlmSettings />
+      )}
 
       {showModelPickers && uiEffectiveMode === "self-hosted" && (
         <OpenAICompatiblePanel

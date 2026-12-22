@@ -1,4 +1,5 @@
-import { ConnectPuraLLM, UsagePanel } from "@pura-ai/react";
+import { ConnectPuraLLM } from "@pura-ai/react";
+import { PuraUsagePanel } from "./PuraUsagePanel";
 import { useTranslation } from "react-i18next";
 import puraLogo from "../../assets/pura_logo.svg";
 import {
@@ -41,7 +42,12 @@ function DesktopConnectButton({
   );
 }
 
-export default function PuraLlmSettings() {
+type PuraLlmSettingsProps = {
+  variant?: "default" | "compact";
+};
+
+export default function PuraLlmSettings({ variant = "default" }: PuraLlmSettingsProps) {
+  const compact = variant === "compact";
   const { t, i18n } = useTranslation();
   const { toast } = useToast();
   const locale = i18n.language?.startsWith("en") ? "en" : "it";
@@ -54,15 +60,17 @@ export default function PuraLlmSettings() {
   if (!puraConnectUiReady) {
     return (
       <div className="space-y-5">
-        <SectionHeader
-          title={t("settingsPage.puraLlm.title")}
-          description={t("settingsPage.puraLlm.notConfiguredDescription")}
-        />
+        {!compact ? (
+          <SectionHeader
+            title={t("settingsPage.puraLlm.title")}
+            description={t("settingsPage.puraLlm.notConfiguredDescription")}
+          />
+        ) : null}
         <SettingsPanel>
           <SettingsPanelRow>
             <SettingsRow
               label={t("settingsPage.puraLlm.notConfiguredTitle")}
-              description={t("settingsPage.puraLlm.notConfiguredHint")}
+              description={compact ? undefined : t("settingsPage.puraLlm.notConfiguredHint")}
             >
               <Badge variant="warning">{t("settingsPage.puraLlm.notConfiguredBadge")}</Badge>
             </SettingsRow>
@@ -72,51 +80,74 @@ export default function PuraLlmSettings() {
     );
   }
 
+  const connectionDescription = connection.connected
+    ? t("settingsPage.puraLlm.connectedDescription", {
+        id: connection.puraUserId ?? "—",
+      })
+    : compact
+      ? undefined
+      : t("settingsPage.puraLlm.disconnectedDescription");
+
   return (
-    <div className="space-y-5">
-      <SectionHeader
-        title={t("settingsPage.puraLlm.title")}
-        description={t("settingsPage.puraLlm.description")}
-      />
+    <div className={compact ? "space-y-3" : "space-y-5"}>
+      {!compact ? (
+        <SectionHeader
+          title={t("settingsPage.puraLlm.title")}
+          description={t("settingsPage.puraLlm.description")}
+        />
+      ) : null}
       <SettingsPanel>
         <SettingsPanelRow>
           <SettingsRow
-            label={t("settingsPage.puraLlm.connectionLabel")}
-            description={
-              connection.connected
-                ? t("settingsPage.puraLlm.connectedDescription", {
-                    id: connection.puraUserId ?? "—",
-                  })
-                : t("settingsPage.puraLlm.disconnectedDescription")
-            }
+            label={compact ? t("settingsPage.puraLlm.title") : t("settingsPage.puraLlm.connectionLabel")}
+            description={connectionDescription}
           >
-            <Badge variant={connection.connected ? "default" : "outline"}>
-              {connection.connected
-                ? t("settingsPage.puraLlm.connectedBadge")
-                : t("settingsPage.puraLlm.disconnectedBadge")}
-            </Badge>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Badge variant={connection.connected ? "success" : "outline"}>
+                {connection.connected
+                  ? t("settingsPage.puraLlm.connectedBadge")
+                  : t("settingsPage.puraLlm.disconnectedBadge")}
+              </Badge>
+              {connection.connected ? (
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => void disconnect()}>
+                  {busy ? <Loader2 className="size-3.5 animate-spin" /> : t("settingsPage.puraLlm.disconnect")}
+                </Button>
+              ) : isDesktop ? (
+                <DesktopConnectButton busy={busy} onConnect={() => void connect()} />
+              ) : (
+                <div id="pura-connect-mount">
+                  <ConnectPuraLLM
+                    options={{
+                      apiBase: connectOptions.apiBase,
+                      clientId: connectOptions.clientId,
+                      redirectUri: browserOptions.redirectUri,
+                      locale,
+                    }}
+                    onError={(err) => {
+                      const message = err instanceof Error ? err.message : String(err);
+                      toast({ title: message, variant: "destructive" });
+                    }}
+                    disabled={busy}
+                  />
+                </div>
+              )}
+            </div>
           </SettingsRow>
+          {error ? (
+            <p className="mt-2 text-xs text-destructive" role="alert">
+              {error}
+            </p>
+          ) : null}
         </SettingsPanelRow>
 
-        {connection.connected ? (
+        {!connection.connected && !compact ? (
           <SettingsPanelRow>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => void disconnect()}>
-                {busy ? <Loader2 className="size-4 animate-spin" /> : t("settingsPage.puraLlm.disconnect")}
-              </Button>
-            </div>
-            {error && (
-              <p className="text-xs text-destructive" role="alert">
-                {error}
-              </p>
-            )}
-          </SettingsPanelRow>
-        ) : (
-          <SettingsPanelRow>
-            <div className="rounded-lg border border-border/80 p-4 space-y-3">
+            <div className="rounded-lg border border-border/80 bg-muted/20 p-4 space-y-3 dark:bg-muted/10">
               <div>
-                <h4 className="font-medium text-sm">{t("settingsPage.puraLlm.puraConnectTitle")}</h4>
-                <p className="text-sm text-muted-foreground">{t("settingsPage.puraLlm.puraConnectHint")}</p>
+                <h4 className="text-xs font-semibold text-foreground">{t("settingsPage.puraLlm.puraConnectTitle")}</h4>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  {t("settingsPage.puraLlm.puraConnectHint")}
+                </p>
               </div>
               <div id="pura-connect-mount">
                 {isDesktop ? (
@@ -138,25 +169,15 @@ export default function PuraLlmSettings() {
                 )}
               </div>
             </div>
-            {error && (
-              <p className="text-xs text-destructive mt-2" role="alert">
-                {error}
-              </p>
-            )}
           </SettingsPanelRow>
-        )}
-      </SettingsPanel>
+        ) : null}
 
-      {connection.connected && client && (
-        <SettingsPanel>
+        {connection.connected && client ? (
           <SettingsPanelRow>
-            <div className="space-y-3 text-sm">
-              <h3 className="font-medium text-foreground">{t("settingsPage.puraLlm.usageTitle")}</h3>
-              <UsagePanel client={client} refreshKey={usageRefreshKey} className="space-y-2" />
-            </div>
+            <PuraUsagePanel client={client} refreshKey={usageRefreshKey} embedded compact={compact} />
           </SettingsPanelRow>
-        </SettingsPanel>
-      )}
+        ) : null}
+      </SettingsPanel>
     </div>
   );
 }

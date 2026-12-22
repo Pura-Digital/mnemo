@@ -651,6 +651,15 @@ class AudioManager {
     this.selectionCapturePromise = null;
     this.sttConfig = null;
     this.sttConfigFetchedAt = null;
+    this.puraLlmConnected = false;
+    void window.electronAPI?.puraGetConnectionState?.().then((state) => {
+      this.puraLlmConnected = Boolean(state?.connected);
+    });
+    this._unsubscribePuraConnection = window.electronAPI?.onPuraConnectionChanged?.(() => {
+      void window.electronAPI?.puraGetConnectionState?.().then((state) => {
+        this.puraLlmConnected = Boolean(state?.connected);
+      });
+    });
     this.streamingFallbackReason = null;
     this._streamingFailoverReason = null;
     this._streamingSpeechGateState = null;
@@ -2033,10 +2042,11 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       const isSignedIn = settings.isSignedIn;
 
       const isMnemoCloudMode = !useLocalWhisper && cloudTranscriptionMode === "pura";
-      const useCloud = isMnemoCloudMode && isSignedIn;
+      const puraConnected = this.puraLlmConnected;
+      const useCloud = isMnemoCloudMode && (isSignedIn || puraConnected);
       logger.debug(
         "Transcription routing",
-        { useLocalWhisper, useCloud, isSignedIn, cloudTranscriptionMode },
+        { useLocalWhisper, useCloud, isSignedIn, puraConnected, cloudTranscriptionMode },
         "transcription"
       );
 
@@ -2070,9 +2080,9 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
           );
         }
       } else if (isMnemoCloudMode) {
-        if (!isSignedIn) throw cloudSignInRequiredError();
-        activeModel = "mnemo-cloud";
-        result = await this.processWithMnemoCloud(audioBlob, metadata, wasCancelled);
+        if (!isSignedIn && !puraConnected) throw cloudSignInRequiredError();
+        activeModel = "pura-llm";
+        result = await this.processWithPuraLlmCloud(audioBlob, metadata, wasCancelled);
       } else {
         activeModel = this.getTranscriptionModel();
         result = await this.processWithOpenAIAPI(audioBlob, metadata, wasCancelled);
@@ -3347,7 +3357,12 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     return result;
   }
 
+  /** @deprecated Use processWithPuraLlmCloud — kept for tests and streaming fallbacks. */
   async processWithMnemoCloud(audioBlob, metadata = {}, wasCancelled = neverCancelled) {
+    return this.processWithPuraLlmCloud(audioBlob, metadata, wasCancelled);
+  }
+
+  async processWithPuraLlmCloud(audioBlob, metadata = {}, wasCancelled = neverCancelled) {
     if (!navigator.onLine) {
       const err = new Error("You're offline. Cloud transcription requires an internet connection.");
       err.code = "OFFLINE";
@@ -3392,22 +3407,21 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     const dictionaryPrompt = this.getWhisperPrompt(settings);
     if (dictionaryPrompt) opts.prompt = dictionaryPrompt;
 
-    // Use withSessionRefresh to handle AUTH_EXPIRED automatically
     const transcriptionStart = performance.now();
-    const result = await withSessionRefresh(async () => {
-      const res = await window.electronAPI.cloudTranscribe(arrayBuffer, opts);
-      if (!res.success) {
-        const err = new Error(res.error || "Cloud transcription failed");
-        err.code = res.code;
-        // The recording is kept by saveFailedTranscription, so point the user
-        // at History rather than leaving them with a raw main-process string.
-        if (res.code === "CHUNK_LOSS_EXCEEDED") {
-          err.messageKey = "hooks.audioRecording.errorDescriptions.chunkLoss";
-        }
-        throw err;
-      }
-      return res;
+    const res = await window.electronAPI.cloudTranscribe(arrayBuffer, {
+      ...opts,
+      puraLlm: true,
+      mimeType: audioFormat,
     });
+    if (!res.success) {
+      const err = new Error(res.error || "Pura LLM transcription failed");
+      err.code = res.code;
+      if (res.code === "AUTH_REQUIRED") {
+        err.messageKey = "hooks.audioRecording.errorDescriptions.cloudSignInRequired";
+      }
+      throw err;
+    }
+    const result = res;
     timings.transcriptionProcessingDurationMs = Math.round(performance.now() - transcriptionStart);
 
     const rawText = result.text;
@@ -4344,7 +4358,9 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       // Realtime WS is OpenAI-only — other providers fall through to HTTP.
       if ((s.cloudTranscriptionProvider || "openai") !== "openai") return false;
       if (s.cloudTranscriptionMode === "byok") return !!s.openaiApiKey;
-      if (s.cloudTranscriptionMode === "pura") return !!(isSignedInOverride ?? s.isSignedIn);
+      if (s.cloudTranscriptionMode === "pura") {
+        return this.puraLlmConnected || !!(isSignedInOverride ?? s.isSignedIn);
+      }
       return false;
     }
 

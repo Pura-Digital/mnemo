@@ -71,7 +71,20 @@ function harness({ native = true, local = false } = {}) {
     dropMeetingMicDiarizationCapture() {},
     ...micGate,
     meetingLocalMode: local,
-    meetingLocalBuffers: { mic: [], system: [] },
+    meetingLocalBuffers: {
+      mic: Object.assign([], {
+        flush() {},
+        push(buffer) {
+          return Array.prototype.push.call(this, buffer);
+        },
+      }),
+      system: Object.assign([], {
+        flush() {},
+        push(buffer) {
+          return Array.prototype.push.call(this, buffer);
+        },
+      }),
+    },
     meetingSendCounts: { mic: 0, system: 0 },
     _meetingSystemStreaming: { sendAudio: (buffer) => streamed.push(buffer) },
     meetingReconnectAudioBuffers: { mic: [], system: [] },

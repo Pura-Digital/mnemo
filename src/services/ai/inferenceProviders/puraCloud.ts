@@ -31,6 +31,7 @@ export const puraCloudProvider: InferenceProvider = {
 
     const result = await withSessionRefresh(async () => {
       const res = await window.electronAPI?.cloudReason?.(text, {
+        puraLlm: true,
         agentName,
         customDictionary: ctx.getCustomDictionary(),
         customPrompt,

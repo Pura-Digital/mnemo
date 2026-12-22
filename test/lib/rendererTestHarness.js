@@ -300,7 +300,14 @@ function installMicCaptureGlobals(t) {
   }
   class FakeAudioWorkletNode {
     constructor() {
-      this.port = { onmessage: null, postMessage() {} };
+      this.port = {
+        onmessage: null,
+        postMessage: (message) => {
+          if (message === "stop") {
+            queueMicrotask(() => this.port.onmessage?.({ data: { type: "stopped" } }));
+          }
+        },
+      };
     }
     connect() {}
     disconnect() {}

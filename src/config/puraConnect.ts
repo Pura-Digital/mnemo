@@ -3,11 +3,7 @@ import type { BrowserConnectionOptions } from "@pura-ai/sdk";
 const DEFAULT_API_BASE = "https://ai.puradigital.it/v1";
 
 function defaultMnemoPuraRedirectUri(): string {
-  const protocol =
-    envTrim("VITE_MNEMO_OAUTH_PROTOCOL") ||
-    envTrim("VITE_MNEMO_PROTOCOL") ||
-    (import.meta.env.DEV ? "mnemo-dev" : "mnemo");
-  return `${protocol}://pura-oauth`;
+  return "mnemo://pura-oauth";
 }
 
 function envTrim(key: string): string {
@@ -17,11 +13,8 @@ function envTrim(key: string): string {
 
 export function getPuraConnectClientOptions() {
   const apiBase =
-    envTrim("VITE_PURA_OAUTH_API_BASE") ||
-    envTrim("VITE_PURA_API_BASE") ||
-    DEFAULT_API_BASE;
-  const clientId =
-    envTrim("VITE_PURA_CONNECT_CLIENT_ID") || envTrim("VITE_PURA_CLIENT_ID") || "";
+    envTrim("VITE_PURA_OAUTH_API_BASE") || envTrim("VITE_PURA_API_BASE") || DEFAULT_API_BASE;
+  const clientId = envTrim("VITE_PURA_CONNECT_CLIENT_ID") || envTrim("VITE_PURA_CLIENT_ID") || "";
   const redirectUri =
     envTrim("VITE_PURA_CONNECT_REDIRECT_URI") ||
     envTrim("VITE_PURA_REDIRECT_URI") ||

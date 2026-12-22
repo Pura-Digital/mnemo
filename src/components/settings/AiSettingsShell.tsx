@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Brain, Cpu, KeyRound, Mic, Plus, Sparkles, Trash2 } from "../icons";
+import { Brain, Check, Cpu, KeyRound, Mic, Plus, Sparkles, Trash2 } from "../icons";
+import { useSettingsStore } from "../../stores/settingsStore";
 import puraLogo from "../../assets/pura_logo.svg";
 import type { AiSetupLane } from "../../helpers/aiSetupStorage";
 import { useAiSetupStore } from "../../stores/aiSetupStore";
@@ -40,13 +41,15 @@ export default function AiSettingsShell({
   const removeSetup = useAiSetupStore((s) => s.removeSetup);
   const renameSetup = useAiSetupStore((s) => s.renameSetup);
   const setSetupLane = useAiSetupStore((s) => s.setSetupLane);
-  const persistActiveSetup = useAiSetupStore((s) => s.persistActiveSetup);
+  const saveActiveSetup = useAiSetupStore((s) => s.saveActiveSetup);
+  const revertActiveSetupDraft = useAiSetupStore((s) => s.revertActiveSetupDraft);
 
   const activeSetup = setups.find((s) => s.id === activeId) ?? setups[0];
 
   const [area, setArea] = useState<AiSettingsArea>(initialArea ?? "speech");
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
+  const [setupDirty, setSetupDirty] = useState(false);
 
   useEffect(() => {
     hydrate();
@@ -57,9 +60,17 @@ export default function AiSettingsShell({
   }, [initialArea]);
 
   useEffect(() => {
-    const interval = window.setInterval(() => persistActiveSetup(), 5000);
-    return () => window.clearInterval(interval);
-  }, [persistActiveSetup]);
+    const refreshDirty = () => {
+      setSetupDirty(useAiSetupStore.getState().isActiveSetupDirty());
+    };
+    refreshDirty();
+    const unsubSetups = useAiSetupStore.subscribe(refreshDirty);
+    const unsubSettings = useSettingsStore.subscribe(refreshDirty);
+    return () => {
+      unsubSetups();
+      unsubSettings();
+    };
+  }, []);
 
   const laneModes = useMemo(
     () =>
@@ -163,6 +174,33 @@ export default function AiSettingsShell({
             {t("settingsPage.ai.setups.remove")}
           </Button>
         )}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {setupDirty ? (
+            <span className="text-xs text-muted-foreground">{t("settingsPage.ai.setups.unsaved")}</span>
+          ) : null}
+          <Button
+            type="button"
+            variant={setupDirty ? "default" : "outline"}
+            size="sm"
+            className="h-7 gap-1"
+            disabled={!setupDirty}
+            onClick={() => saveActiveSetup()}
+          >
+            <Check className="h-3.5 w-3.5" />
+            {t("settingsPage.ai.setups.save")}
+          </Button>
+          {setupDirty ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7"
+              onClick={() => revertActiveSetupDraft()}
+            >
+              {t("settingsPage.ai.setups.discard")}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <SettingsPanel>
@@ -190,11 +228,7 @@ export default function AiSettingsShell({
         </SettingsPanelRow>
       </SettingsPanel>
 
-      {activeSetup.lane === "pura" && (
-        <div className="rounded-lg border border-border/70 p-1">
-          <PuraLlmSettings />
-        </div>
-      )}
+      {activeSetup.lane === "pura" ? <PuraLlmSettings variant="compact" /> : null}
 
       <ProviderTabs
         providers={areaTabs}

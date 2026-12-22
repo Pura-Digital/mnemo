@@ -1897,6 +1897,23 @@
       "connectButton": "Collega Pura LLM",
       "disconnect": "Disconnetti",
       "usageTitle": "Utilizzo",
+      "usage": {
+        "cardTitle": "Utilizzo abbonamento Pura LLM",
+        "cardSubtitle": "Budget mensile e settimanale del tuo abbonamento Pura.",
+        "cardSubtitleWithUser": "Budget mensile e settimanale del tuo abbonamento Pura.",
+        "loading": "Caricamento utilizzo…",
+        "unavailable": "Utilizzo non disponibile: {{error}}",
+        "monthly": "Utilizzo mensile",
+        "weekly": "Utilizzo settimanale",
+        "remaining": "{{percent}}% ancora disponibile",
+        "weeklyReset": "Reset settimanale",
+        "periodEnd": "Fine periodo di fatturazione",
+        "blocks": {
+          "subscription_inactive": "Abbonamento non attivo.",
+          "monthly_cap_reached": "Budget mensile esaurito.",
+          "weekly_cap_reached": "Budget della sessione settimanale esaurito."
+        }
+      },
       "notConfiguredTitle": "Client non configurato",
       "notConfiguredDescription": "Aggiungi il client ID dell'app Pura per abilitare la connessione.",
       "notConfiguredHint": "Imposta VITE_PURA_CONNECT_CLIENT_ID (o VITE_PURA_CLIENT_ID) nel file .env — client OAuth pubblico dalla console Pura, solo PKCE.",
@@ -2206,6 +2223,9 @@
       "setups": {
         "add": "Aggiungi setup",
         "remove": "Rimuovi",
+        "save": "Salva setup",
+        "discard": "Annulla modifiche",
+        "unsaved": "Modifiche non salvate",
         "laneTitle": "Backend di elaborazione",
         "laneDescription": "Ogni setup può usare chiavi API, modelli locali o Pura LLM.",
         "lanes": {

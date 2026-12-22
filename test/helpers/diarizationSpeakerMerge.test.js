@@ -163,3 +163,19 @@ test("mic mode still dedupes bleed-flagged mic echoes of system text first", () 
   assert.equal(merged.length, 1);
   assert.equal(merged[0].source, "system");
 });
+
+test("capture end time bounds speaker matching instead of extending through a later gap", () => {
+  const manager = new DiarizationManager();
+  const merged = manager.mergeWithTranscript(
+    [
+      { ...systemSegment(0, "first phrase"), endTimestamp: 1 },
+      { ...systemSegment(10, "next phrase"), endTimestamp: 11 },
+    ],
+    [
+      { start: 0, end: 1, speaker: "speaker_0" },
+      { start: 2, end: 11, speaker: "speaker_1" },
+    ]
+  );
+  assert.equal(merged[0].speaker, "speaker_0");
+  assert.equal(merged[1].speaker, "speaker_1");
+});

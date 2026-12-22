@@ -111,6 +111,21 @@ export function captureAiSetupLocalStorage(): Record<string, string> {
   return snapshot;
 }
 
+/** True when live localStorage differs from the last saved setup snapshot. */
+export function isAiSetupStorageDirty(saved: Record<string, string>): boolean {
+  if (typeof localStorage === "undefined") return false;
+  for (const key of AI_SETUP_LOCAL_STORAGE_KEYS) {
+    const current = localStorage.getItem(key);
+    const savedVal = saved[key];
+    if (savedVal === undefined) {
+      if (current !== null) return true;
+    } else if (current !== savedVal) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function applyAiSetupLocalStorage(snapshot: Record<string, string>): void {
   for (const key of AI_SETUP_LOCAL_STORAGE_KEYS) {
     const value = snapshot[key];

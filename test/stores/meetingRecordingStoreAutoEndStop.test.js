@@ -147,3 +147,50 @@ test("a scoped stop for another session reports no stop happened", async (t) => 
   assert.equal(store.useMeetingRecordingStore.getState().isRecording, true);
   await store.stopRecording();
 });
+
+test("stop delivers the worklet tail before main stop and retains final segment listeners", async (t) => {
+  let listener;
+  const events = [];
+  const { api } = createElectronAPI({
+    stopResult: async () => {
+      events.push("main-stop");
+      assert.equal(typeof listener, "function", "listener survives capture cleanup");
+      listener({ text: "ultima frase", source: "mic", type: "final", timestamp: 1000 });
+      return { success: true, transcript: "ultima frase" };
+    },
+  });
+  api.onMeetingTranscriptionSegment = (fn) => {
+    listener = fn;
+    return () => {
+      listener = null;
+    };
+  };
+  api.meetingTranscriptionSend = (chunk, source) => {
+    events.push(`pcm:${source}:${chunk.byteLength}`);
+  };
+  api.updateNote = async (_id, patch) => {
+    events.push(`persist:${patch.transcript}`);
+    return { success: true };
+  };
+  const store = await loadStore(t, api);
+  const OriginalProcessor = globalThis.AudioWorkletNode;
+  globalThis.AudioWorkletNode = class extends OriginalProcessor {
+    constructor(...args) {
+      super(...args);
+      this.port.postMessage = (message) => {
+        if (message === "stop")
+          queueMicrotask(() => {
+            this.port.onmessage?.({ data: new ArrayBuffer(6) });
+            this.port.onmessage?.({ data: { type: "stopped" } });
+          });
+      };
+    }
+  };
+  assert.equal(await store.startRecording(START_ARGS), true);
+  await store.stopRecording();
+  assert.ok(events.indexOf("pcm:mic:6") >= 0);
+  assert.ok(events.indexOf("pcm:mic:6") < events.indexOf("main-stop"));
+  assert.equal(store.useMeetingRecordingStore.getState().segments.at(-1)?.text, "ultima frase");
+  assert.ok(events.some((event) => event.startsWith("persist:") && event.includes("ultima frase")));
+  assert.equal(listener, null);
+});

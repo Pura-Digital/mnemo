@@ -49,6 +49,7 @@ const {
   matchOAuthProtocolUrl,
   stripOAuthProtocolPrefix,
   findOAuthProtocolUrl,
+  PURA_OAUTH_SCHEME,
 } = require("./src/helpers/oauthProtocol");
 const BASE_WINDOWS_APP_ID = "com.pura.mnemo";
 const DEFAULT_AUTH_BRIDGE_PORT = 5199;
@@ -204,9 +205,7 @@ function getProtocolAppArgs() {
   return [process.argv[1] ? path.resolve(process.argv[1]) : path.resolve(".")];
 }
 
-// Register custom protocol for OAuth callbacks.
-function registerMnemoProtocol() {
-  const protocol = OAUTH_PROTOCOL;
+function registerSingleProtocol(protocol) {
   const htmlHandler = process.platform === "linux" ? getDefaultHtmlHandler() : null;
   const appArgs = getProtocolAppArgs();
 
@@ -224,18 +223,30 @@ function registerMnemoProtocol() {
   return result;
 }
 
+const OAUTH_URL_SCHEMES = [...new Set([OAUTH_PROTOCOL, PURA_OAUTH_SCHEME])];
+
+// Register custom protocol for OAuth callbacks (channel scheme + mnemo:// for Pura Connect).
+function registerMnemoProtocol() {
+  const results = OAUTH_URL_SCHEMES.map((protocol) => registerSingleProtocol(protocol));
+  return results.some(Boolean);
+}
+
 // On Linux, setAsDefaultProtocolClient can only name mnemo.desktop, which
 // AppImage and tar.gz installs don't have, so those (and development) register
 // their own handler entry first and skip it. Otherwise it runs as before, and
 // since it returns a false negative on KDE/Wayland, fall back to probing the
 // system MIME database for an actual handler. This keeps OAuth enabled where the
 // callback can resolve and correctly gated where it can't.
-const linuxSchemeHandler =
+const linuxSchemeHandlers =
   process.platform === "linux"
-    ? registerLinuxUrlSchemeHandler(OAUTH_PROTOCOL, getProtocolAppArgs())
-    : null;
+    ? OAUTH_URL_SCHEMES.map((protocol) =>
+        registerLinuxUrlSchemeHandler(protocol, getProtocolAppArgs())
+      )
+    : [];
 const protocolRegistered =
-  linuxSchemeHandler?.registered || registerMnemoProtocol() || isOAuthSchemeRegistered();
+  linuxSchemeHandlers.some((handler) => handler?.registered) ||
+  registerMnemoProtocol() ||
+  isOAuthSchemeRegistered();
 if (!protocolRegistered) {
   console.warn(`[Auth] Failed to register ${OAUTH_PROTOCOL}:// protocol handler`);
 }
@@ -433,13 +444,15 @@ function initializeCoreManagers() {
   debugLogger = require("./src/helpers/debugLogger");
   debugLogger.ensureFileLogging();
   // Registration runs before app ready, when the logger cannot write its file yet.
-  if (linuxSchemeHandler?.reason) {
+  OAUTH_URL_SCHEMES.forEach((protocol, index) => {
+    const handler = linuxSchemeHandlers[index];
+    if (!handler?.reason) return;
     debugLogger.warn("Could not register the Linux URL scheme handler entry", {
-      protocol: OAUTH_PROTOCOL,
-      reason: linuxSchemeHandler.reason,
+      protocol,
+      reason: handler.reason,
       protocolRegistered,
     });
-  }
+  });
 
   environmentManager = new EnvironmentManager();
   const uiLanguage = environmentManager.getUiLanguage(app.getLocale());

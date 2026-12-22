@@ -1,7 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const load = () => import("../../src/helpers/meetingTranscriptPersistence.ts");
+const load = async () =>
+  require("tsx/cjs/api").require("../../src/helpers/meetingTranscriptPersistence.ts", __filename);
 
 const segment = (id, text) => ({ id, text, source: "system" });
 const serialize = (segments) => segments.map((s) => s.text).join("|");
@@ -103,4 +104,24 @@ test("the stop result is only returned once the early write has settled", async 
 
   releaseWrite();
   assert.equal(await pending, "stopped");
+});
+
+test("the drained tail is persisted after the early snapshot without losing speaker segments", async () => {
+  const { persistFinalTranscriptAroundStop } = await load();
+  const writes = [];
+  const initial = [segment("a", "hello")];
+  let current = initial;
+  await persistFinalTranscriptAroundStop({
+    segments: initial,
+    getFinalSegments: () => current,
+    serializeSegments: serialize,
+    persist: async (text) => {
+      writes.push(text);
+    },
+    stop: async () => {
+      current = [...initial, segment("b", "tail")];
+    },
+    fallbackTranscript: () => "plain fallback",
+  });
+  assert.deepEqual(writes, ["hello", "hello|tail"]);
 });

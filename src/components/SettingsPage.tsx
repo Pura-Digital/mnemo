@@ -883,6 +883,7 @@ interface AiModelsSectionProps {
 }
 
 const CLEANUP_MODE_TOAST_KEY: Record<InferenceMode, string> = {
+  pura: "switchedCloud",
   mnemo: "switchedCloud",
   providers: "switchedProviders",
   local: "switchedLocal",

@@ -141,6 +141,23 @@ test("managed mode ignores stale BYOK state", async () => {
   );
 });
 
+test("pura mode uses batch Pura LLM, not a realtime websocket provider", async () => {
+  const { resolveMeetingTranscriptionOptions } = await load();
+
+  assert.deepEqual(
+    resolveMeetingTranscriptionOptions({
+      ...baseOptions,
+      transcriptionMode: "pura",
+      managedProviders: [{ id: "pura", models: [{ id: "default", default: true }] }],
+    }),
+    {
+      provider: "pura",
+      mode: "pura",
+      language: "en",
+    }
+  );
+});
+
 test("managed mode keeps its established OpenAI default before the catalog loads", async () => {
   const { resolveMeetingTranscriptionOptions } = await load();
 

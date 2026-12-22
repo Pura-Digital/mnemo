@@ -12,6 +12,7 @@ const { PARAKEET_UNSUPPORTED_OS_CODE } = require("./parakeetCapability");
 const { getModelType, isSherpaLocalProvider } = require("./parakeetModelInfo");
 const { broadcastToWindows } = require("./windowBroadcast");
 const puraOAuthManager = require("./puraOAuthManager");
+const puraInferenceMain = require("./puraInferenceMain");
 const { openExternalUrl } = require("./externalUrlOpener");
 const { resolveFailedGpuBackends } = require("./whisper");
 const { BYOK_API_KEYS } = require("../config/secretKeys");
@@ -140,6 +141,7 @@ const {
   isSpeakerLocked,
 } = require("./speakerAssignmentPolicy");
 const { normalizeStoredSpeakerCount } = require("./speakerCount");
+const { createMeetingBatchAudio, createMeetingBatchDrain } = require("./meetingBatchAudio");
 const { downsample24kTo16k, pcm16ToWav } = require("../utils/audioUtils");
 const postMigrationDetector = require("./postMigrationDetector");
 const screenContextCapture = require("./screenContextCapture");
@@ -5959,17 +5961,10 @@ class IPCHandlers {
     // In production, VITE_* env vars aren't available in the main process because
     // Vite only inlines them into the renderer bundle at build time. Load the
     // runtime-env.json that the Vite build writes to src/dist/ as a fallback.
-    const runtimeEnv = (() => {
-      const fs = require("fs");
-      const envPath = path.join(__dirname, "..", "dist", "runtime-env.json");
-      try {
-        if (fs.existsSync(envPath)) return JSON.parse(fs.readFileSync(envPath, "utf8"));
-      } catch {}
-      return {};
-    })();
+    const { readRuntimeEnv, resolveCloudApiUrl } = require("./cloudApiUrl");
+    const runtimeEnv = readRuntimeEnv();
 
-    const getApiUrl = () =>
-      process.env.CLOUD_API_URL || runtimeEnv.VITE_CLOUD_API_URL || "";
+    const getApiUrl = () => resolveCloudApiUrl(runtimeEnv);
 
     const getAuthUrl = () =>
       process.env.AUTH_URL ||
@@ -6157,22 +6152,32 @@ class IPCHandlers {
         }
       )
     );
-    const handleSttConfigRequest = createCloudConfigRequestHandler({
-      getApiUrl,
-      getAuthHeader,
-      proxyFetch,
-      withPolicyHeaders,
-      logger: debugLogger,
-      configPath: "stt-config",
-    });
-    const handleNoteRecordingConfigRequest = createCloudConfigRequestHandler({
-      getApiUrl,
-      getAuthHeader,
-      proxyFetch,
-      withPolicyHeaders,
-      logger: debugLogger,
-      configPath: "note-recording-config",
-    });
+    const handleSttConfigRequest = async (event) => {
+      if (puraOAuthManager.getConnectionState().connected) {
+        return puraInferenceMain.localPuraSttConfig();
+      }
+      return createCloudConfigRequestHandler({
+        getApiUrl,
+        getAuthHeader,
+        proxyFetch,
+        withPolicyHeaders,
+        logger: debugLogger,
+        configPath: "stt-config",
+      })(event);
+    };
+    const handleNoteRecordingConfigRequest = async (event) => {
+      if (puraOAuthManager.getConnectionState().connected) {
+        return puraInferenceMain.localPuraNoteRecordingConfig();
+      }
+      return createCloudConfigRequestHandler({
+        getApiUrl,
+        getAuthHeader,
+        proxyFetch,
+        withPolicyHeaders,
+        logger: debugLogger,
+        configPath: "note-recording-config",
+      })(event);
+    };
 
     ipcMain.handle("cloud-transcribe", async (event, audioBuffer, opts = {}) => {
       const sender = event.sender;
@@ -6182,13 +6187,23 @@ class IPCHandlers {
       const cancelSenderRequests = () => this._cloudTranscriptionRequests.cancelSender(senderId);
       sender.once("destroyed", cancelSenderRequests);
       try {
+        const audioData = Buffer.from(audioBuffer);
+        if (opts.puraLlm) {
+          if (controller.signal.aborted) {
+            return { success: false, error: "Cancelled", code: "TRANSCRIPTION_CANCELLED" };
+          }
+          return await puraInferenceMain.transcribeAudioBuffer(audioData, {
+            language: opts.language,
+            prompt: opts.prompt,
+            mimeType: opts.mimeType,
+          });
+        }
+
         const apiUrl = getApiUrl();
         if (!apiUrl) throw new Error("Cloud API URL not configured");
 
         const authHeader = await getAuthHeader(event);
         if (!Object.keys(authHeader).length) throw new Error("Not authenticated");
-
-        const audioData = Buffer.from(audioBuffer);
         // Reused for the local SQLite row so SyncService upserts the existing
         // cloud row (filling in text) instead of creating a duplicate.
         const clientTranscriptionId = crypto.randomUUID();
@@ -6409,53 +6424,20 @@ class IPCHandlers {
             });
           }
         } else if (settings?.cloudTranscriptionMode === "pura") {
-          const win = BrowserWindow.fromWebContents(event.sender);
-          if (win) {
-            const authHeader = await getAuthHeaderFromWindow(win);
-            if (Object.keys(authHeader).length) {
-              const apiUrl = getApiUrl();
-              if (apiUrl) {
-                const multipartFields = {
-                  language,
-                  clientType: "desktop",
-                  appVersion: app.getVersion(),
-                  sessionId: this.sessionId,
-                };
-                if (buffer.length > CLOUD_INLINE_LIMIT) {
-                  const { text } = await chunkedCloudTranscribe({
-                    buffer,
-                    apiUrl,
-                    policyHeaders: withPolicyHeaders(authHeader),
-                    multipartFields,
-                  });
-                  result = { text, source: "mnemo", model: "cloud" };
-                } else {
-                  const { body, boundary } = buildMultipartBody(
-                    buffer,
-                    "audio.webm",
-                    "audio/webm",
-                    multipartFields
-                  );
-                  const url = new URL(`${apiUrl}/api/transcribe`);
-                  const data = await postMultipart(
-                    url,
-                    body,
-                    boundary,
-                    withPolicyHeaders(authHeader),
-                    {
-                      signal: AbortSignal.timeout(CLOUD_UPLOAD_TIMEOUT_MS),
-                      session: getInlineCloudUploadSession(),
-                    }
-                  );
-                  const responseData = interpretTranscribeResponse(data);
-                  result = {
-                    text: responseData.text,
-                    source: "mnemo",
-                    model: "cloud",
-                  };
-                }
-              }
-            }
+          const puraResult = await puraInferenceMain.transcribeAudioBuffer(buffer, {
+            language,
+            mimeType: "audio/webm",
+          });
+          if (puraResult.success) {
+            result = {
+              text: puraResult.text,
+              source: puraResult.source || "pura",
+              model: puraResult.model || "pura-llm",
+            };
+          } else {
+            const err = new Error(puraResult.error || "Pura transcription failed");
+            if (puraResult.code) err.code = puraResult.code;
+            throw err;
           }
         } else if (route.transport === "proxied" && route.provider === "tinfoil") {
           // Attested transport, so this can't reuse the generic fetch below.
@@ -6710,11 +6692,18 @@ class IPCHandlers {
         .join(" ")
         .trim();
 
-    const storeMeetingDiarizationSegment = (text, source, timestamp, micSuppression = null) => {
+    const storeMeetingDiarizationSegment = (
+      text,
+      source,
+      timestamp,
+      micSuppression = null,
+      endTimestamp = null
+    ) => {
       meetingDiarizationSegments.push({
         text,
         source,
         timestamp,
+        ...(endTimestamp != null ? { endTimestamp } : {}),
         committedAt: Date.now(),
         suppressionReason: source === "mic" ? micSuppression?.reason || null : null,
         hasBleedEvidence: source === "mic" ? !!micSuppression?.hasBleedEvidence : false,
@@ -6729,12 +6718,13 @@ class IPCHandlers {
       micSuppression = null,
       send = null,
       includeInLocalTranscript = false,
+      endTimestamp = null,
     }) => {
       if (includeInLocalTranscript) {
         appendMeetingLocalTranscript(text);
       }
 
-      storeMeetingDiarizationSegment(text, source, timestamp, micSuppression);
+      storeMeetingDiarizationSegment(text, source, timestamp, micSuppression, endTimestamp);
 
       if (send) {
         send("meeting-transcription-segment", {
@@ -6742,6 +6732,7 @@ class IPCHandlers {
           source,
           type: "final",
           timestamp,
+          ...(endTimestamp != null ? { endTimestamp } : {}),
         });
       }
     };
@@ -7465,14 +7456,14 @@ class IPCHandlers {
     let meetingReclusterTimer = null;
 
     let meetingLocalMode = false;
-    let meetingLocalBuffers = { mic: [], system: [] };
+    let meetingLocalBuffers = null;
+    let meetingBatchGeneration = 0;
     let meetingLocalTimer = null;
     let meetingLocalWin = null;
     let meetingLocalTranscript = "";
     let meetingLocalProvider = null;
     let meetingLocalModel = null;
     let meetingLocalLanguage = null;
-    let meetingLocalTranscribing = false;
     let meetingPendingMicChunks = [];
     let meetingPendingMicFinals = [];
     let meetingPendingMicFinalTimer = null;
@@ -7545,10 +7536,11 @@ class IPCHandlers {
 
     const dispatchMeetingAudioBuffer = (buffer, source, synthetic = false, capturedAt = null) => {
       if (meetingLocalMode) {
-        // Local STT timestamps each batch with wall time, not a sample cursor.
-        // Large synthetic gaps would dilute speech and inflate the next batch.
-        if (synthetic) return;
-        meetingLocalBuffers[source].push(buffer);
+        if (synthetic) {
+          meetingLocalBuffers?.[source]?.flush();
+          return;
+        }
+        meetingLocalBuffers?.[source]?.push(buffer, capturedAt);
         return;
       }
 
@@ -7830,12 +7822,8 @@ class IPCHandlers {
       return started;
     };
 
-    const transcribeLocalMeetingChunk = async (source) => {
-      const chunks = meetingLocalBuffers[source];
-      if (!chunks.length) return;
-
-      const pcm24k = Buffer.concat(chunks);
-      meetingLocalBuffers[source] = [];
+    const transcribeLocalMeetingChunk = async (source, segment, generation) => {
+      const pcm24k = segment.pcm;
 
       const pcm16k = downsample24kTo16k(pcm24k);
 
@@ -7867,7 +7855,19 @@ class IPCHandlers {
 
       try {
         let result;
-        if (isSherpaLocalProvider(meetingLocalProvider)) {
+        if (meetingLocalProvider === "pura") {
+          const puraResult = await puraInferenceMain.transcribeAudioBuffer(wav, {
+            language: meetingLocalLanguage,
+            mimeType: "audio/wav",
+            filename: "audio.wav",
+          });
+          if (!puraResult.success) {
+            const error = new Error(puraResult.error || "Pura transcription failed");
+            error.code = puraResult.code;
+            throw error;
+          }
+          result = { success: true, text: puraResult.text };
+        } else if (isSherpaLocalProvider(meetingLocalProvider)) {
           result = await this.parakeetManager.transcribeLocalParakeet(wav, {
             model: meetingLocalModel,
             language: meetingLocalLanguage,
@@ -7886,16 +7886,14 @@ class IPCHandlers {
           });
         }
 
+        if (generation !== meetingBatchGeneration) return;
         if (result?.success && result.text?.trim()) {
           const text = result.text.trim();
-          const segTimestamp = Date.now();
+          // Audio time, independent of inference latency or the other channel.
+          const segTimestamp = segment.startedAt;
           let micSuppression = null;
           if (source === "mic") {
-            const chunkDurationMs = (pcm24k.length / 2 / 24000) * 1000;
-            micSuppression = shouldSuppressMicTranscriptSegment(
-              segTimestamp - chunkDurationMs,
-              segTimestamp
-            );
+            micSuppression = shouldSuppressMicTranscriptSegment(segment.startedAt, segment.endedAt);
             debugLogger.debug("Local meeting transcription candidate", {
               source,
               text: text.slice(0, 80),
@@ -7983,6 +7981,7 @@ class IPCHandlers {
                   text,
                   source,
                   timestamp: segTimestamp,
+                  endTimestamp: segment.endedAt,
                   micSuppression,
                   send: sendLocalSegment,
                   includeInLocalTranscript: true,
@@ -7995,14 +7994,19 @@ class IPCHandlers {
             text,
             source,
             timestamp: segTimestamp,
+            endTimestamp: segment.endedAt,
             micSuppression,
             send: sendLocalSegment,
             includeInLocalTranscript: true,
           });
         }
       } catch (error) {
-        debugLogger.error("Local meeting transcription chunk failed", {
+        if (generation !== meetingBatchGeneration) return;
+        debugLogger.error("Meeting batch transcription chunk failed", {
           source,
+          provider: meetingLocalProvider,
+          startedAt: segment.startedAt,
+          endedAt: segment.endedAt,
           error: error.message,
         });
         if (meetingLocalWin && !meetingLocalWin.isDestroyed()) {
@@ -8011,16 +8015,26 @@ class IPCHandlers {
       }
     };
 
-    const transcribeAllLocalBuffers = async () => {
-      if (meetingLocalTranscribing) return;
-      meetingLocalTranscribing = true;
-      try {
-        await transcribeLocalMeetingChunk("system");
-        await transcribeLocalMeetingChunk("mic");
-      } finally {
-        meetingLocalTranscribing = false;
+    const transcribeAllLocalBuffers = createMeetingBatchDrain(async (flush) => {
+      const generation = meetingBatchGeneration;
+      const buffers = meetingLocalBuffers;
+      if (!buffers) return;
+      if (flush) {
+        buffers.system.flush();
+        buffers.mic.flush();
       }
-    };
+      let hasWork;
+      do {
+        hasWork = false;
+        for (const source of ["system", "mic"]) {
+          if (generation !== meetingBatchGeneration) return;
+          const segment = buffers[source].take();
+          if (!segment) continue;
+          hasWork = true;
+          await transcribeLocalMeetingChunk(source, segment, generation);
+        }
+      } while (hasWork);
+    });
 
     const dropMeetingMicDiarizationCapture = () => {
       if (meetingMicDiarizationStream) {
@@ -8051,7 +8065,8 @@ class IPCHandlers {
       meetingNoteId = null;
       this._activeMeetingNoteId = null;
       meetingLocalMode = false;
-      meetingLocalBuffers = { mic: [], system: [] };
+      meetingBatchGeneration += 1;
+      meetingLocalBuffers = null;
       if (meetingDiarizationStream) {
         meetingDiarizationStream.end();
         meetingDiarizationStream = null;
@@ -8070,7 +8085,6 @@ class IPCHandlers {
       meetingLocalProvider = null;
       meetingLocalModel = null;
       meetingLocalLanguage = null;
-      meetingLocalTranscribing = false;
       meetingPendingMicChunks = [];
       resetPendingMicFinals();
       meetingAecEnabled = false;
@@ -8493,7 +8507,7 @@ class IPCHandlers {
         return { success: false, error: `Unsupported provider: ${options.provider}` };
       }
 
-      if (options.provider === "local") {
+      if (options.provider === "local" || options.provider === "pura") {
         return { success: true };
       }
 
@@ -8641,21 +8655,43 @@ class IPCHandlers {
           });
         }
 
-        if (options.provider === "local") {
+        if (options.provider === "local" || options.provider === "pura") {
           meetingLocalMode = true;
-          meetingLocalProvider = options.localProvider || "whisper";
-          meetingLocalModel = options.localModel || null;
+          meetingLocalProvider =
+            options.provider === "pura" ? "pura" : options.localProvider || "whisper";
+          meetingLocalModel = options.provider === "pura" ? null : options.localModel || null;
           meetingLocalLanguage = options.language || null;
           meetingLocalWin = BrowserWindow.fromWebContents(event.sender);
-          meetingLocalBuffers = { mic: [], system: [] };
+          meetingBatchGeneration += 1;
+          meetingLocalBuffers = Object.fromEntries(
+            ["mic", "system"].map((source) => [
+              source,
+              createMeetingBatchAudio({
+                onOverflow: ({ droppedMs }) => {
+                  debugLogger.error("Meeting transcription backlog overflow", {
+                    source,
+                    droppedMs,
+                  });
+                  if (meetingLocalWin && !meetingLocalWin.isDestroyed()) {
+                    meetingLocalWin.webContents.send(
+                      "meeting-transcription-error",
+                      "Transcription is falling behind; some audio could not be transcribed."
+                    );
+                  }
+                },
+              }),
+            ])
+          );
           meetingLocalTranscript = "";
 
           await startLiveSpeakerIdentification(meetingLocalWin, systemAudioMode);
           await startMeetingAec(systemAudioMode);
 
           meetingLocalTimer = setInterval(() => {
-            transcribeAllLocalBuffers();
-          }, LOCAL_MEETING_CHUNK_INTERVAL_MS);
+            void transcribeAllLocalBuffers().catch((error) => {
+              debugLogger.error("Meeting batch drain failed", { error: error.message });
+            });
+          }, 250);
 
           ({ systemAudioMode, systemAudioStrategy } = await startMeetingSystemAudio(
             event,
@@ -8664,7 +8700,7 @@ class IPCHandlers {
             "in local meeting mode"
           ));
 
-          debugLogger.debug("Meeting transcription started in local mode", {
+          debugLogger.debug("Meeting transcription started in chunked mode", {
             provider: meetingLocalProvider,
             systemAudioMode,
             systemAudioStrategy,
@@ -9001,7 +9037,7 @@ class IPCHandlers {
             meetingLocalTimer = null;
           }
           try {
-            await transcribeAllLocalBuffers();
+            await transcribeAllLocalBuffers(true);
           } catch (err) {
             debugLogger.error("Local meeting final transcription failed", { error: err.message });
           }
@@ -9377,6 +9413,13 @@ class IPCHandlers {
       const cancelSenderRequests = () => this._cloudReasonRequests.cancelSender(senderId);
       sender.once("destroyed", cancelSenderRequests);
       try {
+        if (opts.puraLlm) {
+          if (controller.signal.aborted) {
+            return { success: false, error: "Cancelled", code: "REASON_CANCELLED" };
+          }
+          return await puraInferenceMain.runChatCompletion(text, opts);
+        }
+
         const apiUrl = getApiUrl();
         if (!apiUrl) throw new Error("Cloud API URL not configured");
 
@@ -10416,9 +10459,7 @@ class IPCHandlers {
 
         // Parse lines
         const lines = envContent.split("\n");
-        const logLevelIndex = lines.findIndex((line) =>
-          line.trim().startsWith("MNEMO_LOG_LEVEL=")
-        );
+        const logLevelIndex = lines.findIndex((line) => line.trim().startsWith("MNEMO_LOG_LEVEL="));
 
         if (enabled) {
           // Set to debug
@@ -12400,6 +12441,9 @@ class IPCHandlers {
         const isEpochMs = startMs > 1e9;
         const normalized = transcriptSegments.map((seg) => ({
           ...seg,
+          ...(Number.isFinite(seg.endTimestamp)
+            ? { endTimestamp: isEpochMs ? (seg.endTimestamp - startMs) / 1000 : seg.endTimestamp }
+            : {}),
           timestamp:
             seg.timestamp != null
               ? isEpochMs

@@ -36,6 +36,11 @@ export default defineConfig(({ mode }) => {
         writeBundle() {
           const runtimeEnv = {
             VITE_AUTH_URL: env.VITE_AUTH_URL || "",
+            VITE_CLOUD_API_URL:
+              env.VITE_CLOUD_API_URL ||
+              env.VITE_OPENWHISPR_API_URL ||
+              env.CLOUD_API_URL ||
+              "",
           };
           fs.writeFileSync(
             path.resolve(__dirname, "dist", "runtime-env.json"),
